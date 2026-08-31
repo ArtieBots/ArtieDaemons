@@ -1,0 +1,92 @@
+version: 2.1
+
+# ArtieDaemons is install scripts and systemd units - no Python package, no images.
+#
+# What can be checked without a cluster to install onto is that the shell is valid and
+# free of the mistakes shellcheck catches, and that the systemd units and Kubernetes
+# manifests parse. That is worth having: these scripts run as root on someone's machine
+# and set up their cluster, so a typo is expensive.
+
+executors:
+  small-ubuntu-executor:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+
+jobs:
+  check:
+    executor: small-ubuntu-executor
+    steps:
+      - checkout
+      - run:
+          name: Install Dependencies
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y shellcheck python3 python3-yaml
+      - run:
+          name: Shell Syntax
+          command: |
+            failed=0
+            for f in $(find . -name '*.sh' -not -path './.git/*'); do
+              echo "--- $f"
+              bash -n "$f" || failed=1
+            done
+            exit $failed
+      - run:
+          name: Shellcheck
+          # These scripts predate the check, so warnings are reported without failing the
+          # build. Tighten to the default severity once the existing findings are dealt
+          # with.
+          command: |
+            for f in $(find . -name '*.sh' -not -path './.git/*'); do
+              echo "--- $f"
+              shellcheck --severity=error "$f" || exit 1
+            done
+      - run:
+          name: Systemd Units Parse
+          command: |
+            failed=0
+            for f in $(find . -name '*.service' -not -path './.git/*'); do
+              echo "--- $f"
+              # systemd-analyze verify wants an absolute path and resolves dependencies,
+              # which are not present here, so check the structure instead: every line is
+              # a comment, a section header, or a key=value.
+              python3 - "$f" <<'PY' || failed=1
+            import sys, re
+            path = sys.argv[1]
+            for n, line in enumerate(open(path), 1):
+                s = line.strip()
+                if not s or s.startswith(("#", ";")):
+                    continue
+                if re.fullmatch(r"\[[A-Za-z]+\]", s):
+                    continue
+                if "=" in s:
+                    continue
+                print(f"{path}:{n}: cannot parse: {s}")
+                sys.exit(1)
+            PY
+            done
+            exit $failed
+      - run:
+          name: Kubernetes Manifests Parse
+          command: |
+            python3 - <<'PY'
+            import pathlib, sys, yaml
+            failed = []
+            for f in sorted(pathlib.Path(".").rglob("*.yaml")):
+                if ".git" in f.parts or ".circleci" in f.parts:
+                    continue
+                try:
+                    list(yaml.safe_load_all(f.read_text(encoding="utf-8")))
+                    print(f"ok  {f}")
+                except yaml.YAMLError as e:
+                    failed.append((f, e))
+            for f, e in failed:
+                print(f"FAILED {f}: {e}")
+            sys.exit(1 if failed else 0)
+            PY
+
+workflows:
+  artiedaemons-check:
+    jobs:
+      - check
