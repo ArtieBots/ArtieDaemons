@@ -51,8 +51,8 @@ jobs:
               # systemd-analyze verify wants an absolute path and resolves dependencies,
               # which are not present here, so check the structure instead: every line is
               # a comment, a section header, or a key=value.
-              # \<< rather than <<: CircleCI reads a bare << as the start of a
-              # << parameter >> tag and rejects the config.
+              # The heredoc marker is backslash-escaped because CircleCI otherwise
+              # reads it as the start of a pipeline parameter tag and rejects the config.
               python3 - "$f" \<<'PY' || failed=1
             import sys, re
             path = sys.argv[1]
